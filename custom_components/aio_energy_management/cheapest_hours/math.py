@@ -20,6 +20,75 @@ MIN_PRICE_VALUE = -99999.9
 PRICE_DELTA_TOLERANCE = 1e-9
 
 
+def calculate_cheapest_hours(
+    today: list,
+    tomorrow: list,
+    number_of_slots: int,
+    starting_today: bool,
+    first_hour: int,
+    last_hour: int,
+    sequential: bool = False,
+    inversed: bool = False,
+    price_limit: float | None = None,
+    mtu: int = 60,
+    max_number_of_slots: int | None = None,
+    flexible_price_limit: float | None = None,
+    max_price_delta: float | None = None,
+    min_seq_slots: int = 1,
+    number_of_blocks: int | None = None,
+) -> tuple[dict, bool]:
+    """Calculate cheapest (or most expensive when ``inversed``) hours.
+
+    Single solver for both sensor types:
+
+    The selection itself is done by the single solver in ``selection.py``;
+    this module only prepares the price window, translates the configuration
+    into ``SelectionRules`` and builds the result payload.
+
+    Flexible slots (``max_number_of_slots`` plus ``flexible_price_limit`` or
+    ``max_price_delta``) extend the base selection. The ``number_of_slots``
+    best-priced slots of the search window form the base and are never bound
+    by the flexible limit; every additional slot must individually satisfy it.
+    Block constraints apply to base and flexible slots alike, so flexible
+    slots can never violate ``min_seq_slots`` or ``number_of_blocks``.
+    """
+    prices, has_tomorrow, starting, ending = _prepare_window(
+        today,
+        tomorrow,
+        number_of_slots,
+        starting_today,
+        first_hour,
+        last_hour,
+        mtu,
+        max_number_of_slots,
+    )
+
+    # Extra safety check if the number of slots fits within the amounts of slots we have.
+    if sequential and starting + number_of_slots > ending:
+        _LOGGER.warning(
+            "The search window is too small for the requested number of sequential slots (e.g. overnight window capped to today's end)"
+        )
+        raise ValueNotFound
+
+    rules = _build_rules(
+        number_of_slots=number_of_slots,
+        max_number_of_slots=max_number_of_slots,
+        flexible_price_limit=flexible_price_limit,
+        max_price_delta=max_price_delta,
+        min_seq_slots=min_seq_slots,
+        number_of_blocks=number_of_blocks,
+        window_prices=prices[starting:ending],
+        inversed=inversed,
+        price_limit=price_limit,
+        sequential=sequential,
+    )
+
+    slots = select_slots(prices, rules, starting, ending)
+    return (_build_result(prices, slots, mtu), not has_tomorrow)
+
+
+# To be backwards compatible with old entances of Math.py, this def exists and redirects to new function.
+# TO DO: need to be removed at some point.
 def calculate_sequential_cheapest_hours(
     today: list,
     tomorrow: list,
@@ -33,47 +102,27 @@ def calculate_sequential_cheapest_hours(
     max_number_of_slots: int | None = None,
     flexible_price_limit: float | None = None,
     max_price_delta: float | None = None,
-) -> (dict, bool):
-    """Calculate sequential cheapest hours.
-
-    The result is always a single contiguous block. The cheapest block of
-    ``number_of_slots`` is selected first (``price_limit`` applies to its mean)
-    and, when ``max_number_of_slots`` and ``flexible_price_limit`` (or
-    ``max_price_delta``) are provided, grown at its edges while the neighbours stay
-    within the flexible limit, up to ``max_number_of_slots`` slots in total.
-    """
-    window, has_tomorrow = _load_window(
+) -> tuple[dict, bool]:
+    """Calculate sequential cheapest hours. See ``calculate_cheapest_hours``."""
+    return calculate_cheapest_hours(
         today,
         tomorrow,
         number_of_slots,
         starting_today,
         first_hour,
         last_hour,
-        mtu,
-        max_number_of_slots,
-        "sequential",
+        sequential=True,
+        inversed=inversed,
+        price_limit=price_limit,
+        mtu=mtu,
+        max_number_of_slots=max_number_of_slots,
+        flexible_price_limit=flexible_price_limit,
+        max_price_delta=max_price_delta,
     )
 
-    # Extra safety check if the number of slots fits within the amounts of slots we have.
-    if number_of_slots > len(window):
-        _LOGGER.warning(
-            "The search window is too small for the requested number of sequential slots (e.g. overnight window capped to today's end)"
-        )
-        raise ValueNotFound
 
-    rules = _build_rules(
-        window,
-        number_of_slots,
-        inversed,
-        price_limit,
-        max_number_of_slots,
-        flexible_price_limit,
-        max_price_delta,
-        single_block=True,
-    )
-    return (_build_result(select_slots(window, rules)), not has_tomorrow)
-
-
+# To be backwards compatible with old entances of Math.py, this def exists and redirects to new function.
+# TO DO: need to be removed at some point.
 def calculate_non_sequential_cheapest_hours(
     today: list,
     tomorrow: list,
@@ -86,61 +135,31 @@ def calculate_non_sequential_cheapest_hours(
     mtu: int = 60,
     max_number_of_slots: int | None = None,
     flexible_price_limit: float | None = None,
-    min_seq_slots: int = 1,  # defaults to 1 for backwards compatibility
+    min_seq_slots: int = 1,
     number_of_blocks: int | None = None,
     max_price_delta: float | None = None,
-) -> (dict, bool):
-    """Calculate non-sequential cheapest hours.
-
-    The cheapest ``number_of_slots`` slots are selected, subject to ``price_limit``
-    (per slot). When ``max_number_of_slots`` and ``flexible_price_limit`` are both
-    provided, the selection is extended with the next-cheapest slots while their
-    individual price stays within ``flexible_price_limit`` (above it when
-    ``inversed``), for at most ``max_number_of_slots`` slots in total.
-
-    Instead of a fixed ``flexible_price_limit``, ``max_price_delta`` makes the limit
-    relative: extra slots are added while their price is within ``max_price_delta``
-    of the cheapest price (most expensive when ``inversed``) in the search window.
-    If both are given, ``flexible_price_limit`` wins.
-
-    ``min_seq_slots`` and ``number_of_blocks`` bound the length of every block of
-    consecutive slots. All rules are solved together (see ``select_slots``), so
-    when they cannot all be met the number of slots drops instead of a rule being
-    broken. ``number_of_blocks`` takes precedence over ``min_seq_slots``.
-    """
-    window, has_tomorrow = _load_window(
+) -> tuple[dict, bool]:
+    """Calculate non-sequential cheapest hours. See ``calculate_cheapest_hours``."""
+    return calculate_cheapest_hours(
         today,
         tomorrow,
         number_of_slots,
         starting_today,
         first_hour,
         last_hour,
-        mtu,
-        max_number_of_slots,
-        "non-sequential",
-    )
-
-    if number_of_blocks and number_of_blocks > 0 and min_seq_slots > 1:
-        _LOGGER.debug(
-            "Both number_of_blocks and min_seq_slots were provided. "
-            "number_of_blocks will take precedence."
-        )
-
-    rules = _build_rules(
-        window,
-        number_of_slots,
-        inversed,
-        price_limit,
-        max_number_of_slots,
-        flexible_price_limit,
-        max_price_delta,
+        sequential=False,
+        inversed=inversed,
+        price_limit=price_limit,
+        mtu=mtu,
+        max_number_of_slots=max_number_of_slots,
+        flexible_price_limit=flexible_price_limit,
+        max_price_delta=max_price_delta,
         min_seq_slots=min_seq_slots,
         number_of_blocks=number_of_blocks,
     )
-    return (_build_result(select_slots(window, rules)), not has_tomorrow)
 
 
-def _load_window(
+def _prepare_window(
     today: list,
     tomorrow: list,
     number_of_slots: int,
@@ -148,29 +167,29 @@ def _load_window(
     first_hour: int,
     last_hour: int,
     mtu: int,
-    max_number_of_slots: int | None,
-    kind: str,
-) -> tuple[list[dict], bool]:
-    """Validate the input and return the slots of the search window.
+    max_number_of_slots: int | None = None,
+) -> tuple[list[float], bool, int, int]:
+    """Validate the configuration and combine, window the price data.
 
-    The slots are chronological and contiguous, as dicts with start, end and price.
-    Also returns whether tomorrow's prices were available.
+    Returns the full price array, whether tomorrow's data is usable and the
+    search window as ``[starting, ending)`` slot indexes (already scaled to
+    the MTU). Raises ``InvalidInput`` for an invalid configuration and
+    ``ValueNotFound`` when no calculation is possible.
+
+    This function replaces most of the original 'calculate_non_sequential_cheapest_hours' and 'calculate_non_sequential_cheapest_hours' resulting in way less code duplication.
     """
-    if (
-        _is_cheapest_hours_input_valid(
-            number_of_slots,
-            starting_today,
-            first_hour,
-            last_hour,
-            mtu,
-            max_number_of_slots,
-        )
-        is False
+    if not _is_cheapest_hours_input_valid(
+        number_of_slots,
+        starting_today,
+        first_hour,
+        last_hour,
+        mtu,
+        max_number_of_slots,
     ):
-        _LOGGER.error("Invalid configuration for %s cheapest hours sensor", kind)
+        _LOGGER.error("Invalid configuration for cheapest hours sensor")
         raise InvalidInput
 
-    # TODAY is mandatory
+    # Check daylight savings & TODAY is mandatory
     td = _check_day_light_savings(today, mtu=mtu)
     if not _is_valid_data_length(td, mtu):
         _LOGGER.error(
@@ -183,6 +202,7 @@ def _load_window(
     tm = []
     if tomorrow:
         try:
+            # Check daylight savings
             tm_temp = _check_day_light_savings(tomorrow, mtu=mtu)
             if _is_valid_data_length(tm_temp, mtu):
                 tm = tm_temp
@@ -191,12 +211,13 @@ def _load_window(
             _LOGGER.debug(
                 "Tomorrow's data is invalid or empty. Proceeding with today's data only"
             )
+    # Function specific variables
+    prices = [item.value for item in td] + [item.value for item in tm]
 
     starting = first_hour
     if not starting_today and has_tomorrow:
         starting = first_hour + 24
 
-    # Check if an overnight window has been configured, to prevent undesired calculations
     if first_hour > last_hour and not has_tomorrow:
         _LOGGER.debug(
             "Overnight window (first_hour=%s to last_hour=%s) crosses midnight, but tomorrow's prices are not available yet. "
@@ -206,7 +227,7 @@ def _load_window(
         )
         raise ValueNotFound
 
-    ending = last_hour + 1 + 24 if has_tomorrow else last_hour + 1
+    ending = last_hour + 1 + (24 if has_tomorrow else 0)
 
     if starting >= ending:
         _LOGGER.warning(
@@ -214,78 +235,105 @@ def _load_window(
         )
         raise ValueNotFound
 
-    prices = [item.value for item in td + tm]
-    per_hour = 4 if mtu == 15 else 1
-    slot = timedelta(minutes=15 if mtu == 15 else 60)
-    day_start = dt_util.start_of_local_day()
-    window = [
-        {
-            "start": day_start + slot * i,
-            "end": day_start + slot * (i + 1),
-            "price": prices[i],
-        }
-        for i in range(starting * per_hour, ending * per_hour)
-    ]
-    return window, has_tomorrow
+    if mtu == 15:
+        starting = starting * 4
+        ending = ending * 4
+
+    return (prices, has_tomorrow, starting, ending)
 
 
 def _build_rules(
-    window: list[dict],
     number_of_slots: int,
-    inversed: bool,
-    price_limit: float | None,
     max_number_of_slots: int | None,
     flexible_price_limit: float | None,
     max_price_delta: float | None,
-    **block_rules,
+    min_seq_slots: int,
+    number_of_blocks: int | None,
+    window_prices: list[float],
+    inversed: bool,
+    price_limit: float | None,
+    sequential: bool,
 ) -> SelectionRules:
-    """Translate the sensor configuration into selection rules."""
-    flexible_limit = None
-    if max_number_of_slots is not None:
-        if max_number_of_slots < number_of_slots:
-            _LOGGER.warning(
-                "max_number_of_slots (%s) is less than number_of_slots (%s), "
-                "using %s as max_number_of_slots",
-                max_number_of_slots,
-                number_of_slots,
-                number_of_slots,
-            )
-            max_number_of_slots = number_of_slots
-        flexible_limit = _get_flexible_limit(
-            [slot["price"] for slot in window],
-            flexible_price_limit,
-            max_price_delta,
-            inversed,
+    """Translate the sensor configuration into conflict-free solver rules.
+
+    This is the single place where parameter interactions are resolved; the
+    solver in ``selection.py`` applies the resulting rules as they are.
+
+    This function bridges to the selection.py, replacing much of the original 'calculate_non_sequential_cheapest_hours' extended functionality.
+    """
+    if max_number_of_slots is not None and max_number_of_slots < number_of_slots:
+        _LOGGER.warning(
+            "max_number_of_slots (%s) is less than number_of_slots (%s), "
+            "using %s as max_number_of_slots",
+            max_number_of_slots,
+            number_of_slots,
+            number_of_slots,
         )
+        max_number_of_slots = number_of_slots
+
+    if sequential and (min_seq_slots > 1 or number_of_blocks):
+        _LOGGER.debug(
+            "min_seq_slots and number_of_blocks are ignored for sequential sensors"
+        )
+        min_seq_slots = 1
+        number_of_blocks = None
+
+    if flexible_price_limit is not None and max_price_delta is not None:
+        _LOGGER.debug(
+            "Both flexible_price_limit and max_price_delta were provided. "
+            "flexible_price_limit takes precedence."
+        )
+
+    flexible_limit = _get_flexible_limit(
+        window_prices, flexible_price_limit, max_price_delta, inversed
+    )
+
     return SelectionRules(
-        number_of_slots=int(number_of_slots),
+        number_of_slots=number_of_slots,
         inversed=inversed,
         price_limit=price_limit,
         max_number_of_slots=max_number_of_slots,
         flexible_limit=flexible_limit,
-        **block_rules,
+        min_seq_slots=min_seq_slots,
+        number_of_blocks=number_of_blocks,
+        single_block=sequential,
     )
 
 
-def _build_result(selected: list[dict]) -> dict:
-    """Build the sensor result: combined blocks and price statistics."""
-    selected = sorted(selected, key=lambda x: x["start"])
+def _build_result(
+    prices: list[float],
+    slots: list[int],
+    mtu: int,
+) -> dict:
+    """Build the final data dictionary from selected price indexes.
+    This part is created in the end, so we can calculate the price information.
+    """
+    fd: dict = {"extra": {}}
 
-    blocks: list[dict] = []
-    for item in selected:
-        if blocks and blocks[-1]["end"] == item["start"]:
-            blocks[-1]["end"] = item["end"]
+    step = timedelta(minutes=mtu)
+    day_start = dt_util.start_of_local_day()
+    data = [
+        {
+            "start": day_start + step * idx,
+            "end": day_start + step * (idx + 1),
+            "price": prices[idx],
+        }
+        for idx in sorted(slots)
+    ]
+
+    fd["extra"]["mean_price"] = _get_average(data)
+    fd["extra"]["max_price"] = _get_max(data)
+    fd["extra"]["min_price"] = _get_min(data)
+
+    merged: list = []
+    for item in data:
+        if merged and merged[-1]["end"] == item["start"]:
+            merged[-1] = {"start": merged[-1]["start"], "end": item["end"]}
         else:
-            blocks.append({"start": item["start"], "end": item["end"]})
+            merged.append({"start": item["start"], "end": item["end"]})
 
-    return {
-        "extra": {
-            "mean_price": _get_average(selected),
-            "max_price": _get_max(selected),
-            "min_price": _get_min(selected),
-        },
-        "list": blocks,
-    }
+    fd["list"] = merged
+    return fd
 
 
 def _get_flexible_limit(
@@ -294,7 +342,8 @@ def _get_flexible_limit(
     max_price_delta: float | None,
     inversed: bool,
 ) -> float | None:
-    """Return the price limit for flexible slots.
+    """Return the price limit for flexible slots. This function determines what to
+    forward to the solver depending on the users configuration.
 
     A fixed ``flexible_price_limit`` takes precedence. Otherwise the limit is
     derived from the best price in ``prices``: cheapest price + ``max_price_delta``
