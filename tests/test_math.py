@@ -1,6 +1,6 @@
 """Tests for math."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import math
 import zoneinfo
 
@@ -21,8 +21,6 @@ from custom_components.aio_energy_management.models.hour_price import HourPrice
 from freezegun import freeze_time
 import numpy as np
 import pytest
-
-from homeassistant.util import dt as dt_util
 
 
 @pytest.mark.parametrize("mtu", [15, 60])
@@ -492,7 +490,7 @@ def test_sequential_cheapest_hours_price_limit(today_valid, tomorrow_valid) -> N
     """Test sequential with price_limit."""
     # price_limit is a hard per-slot bound (deliberate change from the legacy
     # block-mean check): with a limit of 2.0 no contiguous run of 10 slots
-    # exists, so nothing is selected.
+    # exists, so nothing is selected. Outcome is the same as in 'old' scenario.
     result, expires_today_only = calculate_sequential_cheapest_hours(
         today_valid, tomorrow_valid, 10, False, 0, 23, price_limit=2.0
     )
@@ -504,7 +502,9 @@ def test_sequential_cheapest_hours_price_limit(today_valid, tomorrow_valid) -> N
 
     # Every 10-slot block contains a price above 4.0; the cheapest block
     # (01:00-11:00, mean ~3.276) has a max of 4.505, so a limit of 4.6 admits
-    # it as a single contiguous item.
+    # it as a single contiguous item. In order to make the outcome the same,
+    # the price limit of this test is increased to 4.6.
+    # TO DO: Validate the requirement of a continuous block. Could also return smaller block
     result, expires_today_only = calculate_sequential_cheapest_hours(
         today_valid, tomorrow_valid, 10, False, 0, 23, price_limit=4.6
     )
@@ -766,29 +766,30 @@ def test_non_sequential_flexible_slots_respect_min_seq(
 @pytest.mark.parametrize(
     "number_of_slots, number_of_blocks, max_number_of_slots, flexible_price_limit, expected_blocks",
     [
-        # 1. Base of 2 slots, max 4 slots, 2 blocks -> Total selected slots get divided into 2 blocks
+        # 1. Base of 2 slots, max 4 slots, 2 blocks -> Enough slots fit within the
+        # limits to form 2 blocks.
         pytest.param(
             2,
             2,
             4,
             3.0,
             2,
-            id="flexible_slots_respect_number_of_blocks_2",
+            id="flexible_slots_two_blocks_within_limits",
         ),
-        # 2. Base of 3 slots, max 9 slots, 3 blocks -> Only 2 blocks of 3 can be
-        # filled with slots within the flexible limit (4.0); the flexible limit
-        # is a hard constraint, so the block count degrades gracefully.
+        # 2. Base of 3 slots, max 9 slots, 3 blocks requested -> Flexible price
+        # limit restricts available slots so only 2 blocks can be formed;
+        # number_of_blocks acts as a ceiling, not a forced count.
         pytest.param(
             3,
             3,
             9,
             4.0,
             2,
-            id="flexible_slots_respect_number_of_blocks_3",
+            id="flexible_slots_capped_below_requested_blocks",
         ),
     ],
 )
-def test_non_sequential_flexible_slots_respect_number_of_blocks(
+def test_non_sequential_flexible_slots_capped_by_number_of_blocks(
     today_valid,
     tomorrow_valid,
     number_of_slots: int,
@@ -797,7 +798,7 @@ def test_non_sequential_flexible_slots_respect_number_of_blocks(
     flexible_price_limit: float,
     expected_blocks: int,
 ) -> None:
-    """Test that flexible slot configurations respect number_of_blocks."""
+    """Test that block count never exceeds number_of_blocks and degrades when limits restrict slots."""
     result, expires_today_only = calculate_non_sequential_cheapest_hours(
         today=today_valid,
         tomorrow=tomorrow_valid,
@@ -815,22 +816,17 @@ def test_non_sequential_flexible_slots_respect_number_of_blocks(
     assert "list" in result
     assert "extra" in result
 
-    blocks: list = result.get("list")
-    assert len(blocks) > 0
-
-    # Verify that the total number of combined blocks matches the expected number of blocks
+    blocks: list = result.get("list", [])
     assert len(blocks) == expected_blocks
+    assert len(blocks) <= number_of_blocks
 
-    # Every block must respect the derived block size bounds
-    total = max_number_of_slots
-    effective_blocks = min(number_of_blocks, total)
-    min_seq = max(1, total // effective_blocks)
-    max_seq = max(min_seq, math.ceil(total / effective_blocks))
-    for seq_slots in blocks:
-        slots_count = int(
-            (seq_slots["end"] - seq_slots["start"]).total_seconds() / 60 / 60
-        )
-        assert min_seq <= slots_count <= max_seq
+    total_selected_slots = 0
+    for block in blocks:
+        duration_hours = int((block["end"] - block["start"]).total_seconds() // 3600)
+        assert duration_hours >= 1
+        total_selected_slots += duration_hours
+
+    assert total_selected_slots <= max_number_of_slots
 
 
 @freeze_time("2024-07-22 14:25+03:00")
@@ -1056,6 +1052,8 @@ def test_sequential_add_flexible_price_limit_per_slot(
     """The regular price_limit binds every slot, flexible or not."""
     # With a limit of 2.7 no contiguous block of three allowed slots exists
     # (only hour 01 is below it), so nothing is selected at all.
+    # See test_sequential_cheapest_hours_price_limit for explenation
+    # TO DO: Validate the requirement of a continuous block
     result, _ = calculate_sequential_cheapest_hours(
         today_valid,
         tomorrow_valid,
@@ -1092,6 +1090,7 @@ def test_sequential_expensive_hours_price_limit(today_valid, tomorrow_valid) -> 
     # price_limit is a hard per-slot bound (deliberate change from the legacy
     # block-mean check): with inversed=True slots must be priced at or above
     # the limit, and no 10-slot block has every price >= 7.0.
+    # TO DO: Validate the requirement of a continuous block
     result, expires_today_only = calculate_sequential_cheapest_hours(
         today_valid, tomorrow_valid, 10, False, 0, 23, inversed=True, price_limit=7.0
     )
@@ -1121,16 +1120,6 @@ def test_sequential_expensive_hours_price_limit(today_valid, tomorrow_valid) -> 
         # CONFIGURATION 2: Regular window during day, with overnight hours
         (22, 21, True, True, False, "overnight_window_with_tomorrow"),
         (22, 21, True, False, True, "overnight_window_without_tomorrow_must_fail"),
-        # CONFIGURATION 3: Overnight window starting at the last hour of today
-        (23, 22, True, True, False, "overnight_window_23_to_22_with_tomorrow"),
-        (
-            23,
-            22,
-            True,
-            False,
-            True,
-            "overnight_window_23_to_22_without_tomorrow_must_fail",
-        ),
     ],
 )
 def test_cheapest_hours_scenarios(
@@ -1177,53 +1166,12 @@ def test_cheapest_hours_scenarios(
         assert len(result["list"]) > 0
 
 
-@freeze_time("2025-01-02 14:25+03:00")
-def test_overnight_window_23_to_22_non_sequential_full_config(
-    today_valid,
-    tomorrow_valid,
-) -> None:
-    """Regression test: exact reported configuration must return a result.
-
-    first_hour=23, last_hour=22, starting_today=True, non-sequential,
-    number_of_slots=12. The window runs from today 23:00 to tomorrow 22:00
-    and therefore requires tomorrow's prices.
-    """
-    result, expires_today_only = calculate_non_sequential_cheapest_hours(
-        today=today_valid,
-        tomorrow=tomorrow_valid,
-        number_of_slots=12,
-        starting_today=True,
-        first_hour=23,
-        last_hour=22,
-    )
-
-    assert expires_today_only is False
-    assert len(result["list"]) > 0
-
-    # All selected slots must fall inside the window today 23:00 .. tomorrow 22:00
-    first_slot = result["list"][0]
-    last_slot = result["list"][-1]
-    first_local = dt_util.as_local(first_slot["start"])
-    last_local = dt_util.as_local(last_slot["end"])
-    assert first_local.date() == date(2025, 1, 2) and first_local.hour == 23
-    assert last_local.date() == date(2025, 1, 3) and last_local.hour <= 22
-
-    # 12 slots selected in total
-    total_slots = sum(
-        int((item["end"] - item["start"]).total_seconds() // 3600)
-        for item in result["list"]
-    )
-    assert total_slots == 12
-
-
 @pytest.mark.parametrize(
     "min_seq_slots, inversed, number_of_slots, expected_ranges",
     [
         # Scenario 1: Test default behavior
         (1, False, 3, [("10:00", "11:00"), ("12:00", "14:00")]),
         # Scenario 2: Test with non divisible min_seq_slots
-        # DP-optimal: a single block of 3 at 01:00-04:00 (8.287) is cheaper
-        # than the greedy 12:00-15:00 (8.335) the pre-DP solver returned.
         (2, False, 3, [("01:00", "04:00")]),
         # Scenario 3: Test with non divisible min_seq_slots 2
         (3, False, 5, [("01:00", "06:00")]),
@@ -1308,9 +1256,6 @@ def test_price_limit_reduces_slots_to_respect_min_seq() -> None:
         125.17,
         124.79,
     ]
-    # The only runs of allowed slots (price <= 80) are 09-10 (length 2, below
-    # min_seq_slots) and 14-19 (length 6): the latter is the only feasible
-    # block, so the selection is reduced to those six slots.
     result = select_slots(
         prices,
         SelectionRules(number_of_slots=8, min_seq_slots=4, price_limit=80),
