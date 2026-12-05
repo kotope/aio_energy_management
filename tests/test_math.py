@@ -504,7 +504,7 @@ def test_sequential_cheapest_hours_price_limit(today_valid, tomorrow_valid) -> N
     # (01:00-11:00, mean ~3.276) has a max of 4.505, so a limit of 4.6 admits
     # it as a single contiguous item. In order to make the outcome the same,
     # the price limit of this test is increased to 4.6.
-    # TO DO: Validate the requirement of a continuous block. Could also return smaller block
+    # TODO: Validate the requirement of a continuous block. Could also return smaller block
     result, expires_today_only = calculate_sequential_cheapest_hours(
         today_valid, tomorrow_valid, 10, False, 0, 23, price_limit=4.6
     )
@@ -1053,7 +1053,7 @@ def test_sequential_add_flexible_price_limit_per_slot(
     # With a limit of 2.7 no contiguous block of three allowed slots exists
     # (only hour 01 is below it), so nothing is selected at all.
     # See test_sequential_cheapest_hours_price_limit for explenation
-    # TO DO: Validate the requirement of a continuous block
+    # TODO: Validate the requirement of a continuous block
     result, _ = calculate_sequential_cheapest_hours(
         today_valid,
         tomorrow_valid,
@@ -1090,7 +1090,7 @@ def test_sequential_expensive_hours_price_limit(today_valid, tomorrow_valid) -> 
     # price_limit is a hard per-slot bound (deliberate change from the legacy
     # block-mean check): with inversed=True slots must be priced at or above
     # the limit, and no 10-slot block has every price >= 7.0.
-    # TO DO: Validate the requirement of a continuous block
+    # TODO: Validate the requirement of a continuous block
     result, expires_today_only = calculate_sequential_cheapest_hours(
         today_valid, tomorrow_valid, 10, False, 0, 23, inversed=True, price_limit=7.0
     )
