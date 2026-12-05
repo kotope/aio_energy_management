@@ -87,7 +87,7 @@ def test_single_block_price_limit_per_slot() -> None:
     rules = SelectionRules(number_of_slots=2, single_block=True, price_limit=3.0)
     assert select_slots(prices, rules) == [0, 1]
     # No contiguous block of two survives a limit of 1.5: no slots at all.
-    # TO DO: Validate the requirement of a continuous block
+    # TODO: Validate the requirement of a continuous block
     rules = SelectionRules(number_of_slots=2, single_block=True, price_limit=1.5)
     assert select_slots(prices, rules) == []
 

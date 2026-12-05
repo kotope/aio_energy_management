@@ -88,7 +88,7 @@ def calculate_cheapest_hours(
 
 
 # To be backwards compatible with old entances of Math.py, this def exists and redirects to new function.
-# TO DO: need to be removed at some point.
+# TODO: need to be removed at some point.
 def calculate_sequential_cheapest_hours(
     today: list,
     tomorrow: list,
@@ -122,7 +122,7 @@ def calculate_sequential_cheapest_hours(
 
 
 # To be backwards compatible with old entances of Math.py, this def exists and redirects to new function.
-# TO DO: need to be removed at some point.
+# TODO: need to be removed at some point.
 def calculate_non_sequential_cheapest_hours(
     today: list,
     tomorrow: list,
