@@ -4,3 +4,6 @@ pytest
 pytest-cov
 pytest-homeassistant-custom-component
 freezegun
+# habluetooth 8+ is not compatible with the Home Assistant test plugin, which
+# patches habluetooth.util.recover_adapter. Remove when the plugin supports it.
+habluetooth<8
